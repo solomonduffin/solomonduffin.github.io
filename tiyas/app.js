@@ -162,7 +162,7 @@ async function sayIt({ note = '', phrase = nextPhrase() } = {}) {
   for (;;) {
     const head = phrase ? phraseHtml(phrase) : '<p class="phrase" style="--len:18">Say anything</p>';
     if (!again) {
-      const small = note || (phrase ? 'Say it normally. You can redo this part.' : 'A word, a name, a whole sentence. Up to 8 seconds.');
+      const small = note || (phrase ? 'Say it normally.' : 'A word, a name, a whole sentence. Up to 8 seconds.');
       show('fwd', `${head}<p class="note">${small}</p>${warnHtml(warn)}`,
         `<div class="rounds">${round('rec', 'mic', 'Record')}</div>${phrase ? '<button class="link" data-do="swap">Different phrase</button>' : ''}`);
       if ((await tap()) === 'swap') { phrase = nextPhrase(); warn = ''; continue; }
@@ -191,8 +191,8 @@ async function checkIt(clip, head) {
 }
 
 // Step 2: hear it backwards, then copy it. The first try that has a voice in it counts.
-// Gives the try, already flipped to run forwards, or null to go back and redo the original.
-async function copyIt({ heard, phrase, title, canRedo = false }) {
+// Gives the try, already flipped to run forwards.
+async function copyIt({ heard, phrase, title }) {
   const shot = inGroup && S.tries === 'one' ? ' You get one try.' : '';
   const one = S.listens === 'one';
   const slowed = S.slow === 'on' ? slow(heard) : null;
@@ -205,11 +205,10 @@ async function copyIt({ heard, phrase, title, canRedo = false }) {
       ? one ? 'You get one listen. Make it count.' : 'Listen as often as you like, then copy what you hear.'
       : one ? `That was your listen. Now copy it.${shot}` : `Copy the sounds, not the word.${shot}`;
     show('back', `${head}<canvas class="wave" aria-hidden="true"></canvas><p class="note">${line}</p>${warnHtml(warn)}`,
-      `<div class="rounds">${can ? round('play', 'back', count ? 'Again' : 'Play backwards', count ? 'ghost' : '') : ''}${can && slowed ? round('slow', 'slow', 'Slow-mo', 'ghost') : ''}${count ? round('rec', 'mic', 'Record my try') : ''}</div>${canRedo ? '<button class="link" data-do="original">Redo the original</button>' : ''}`);
+      `<div class="rounds">${can ? round('play', 'back', count ? 'Again' : 'Play backwards', count ? 'ghost' : '') : ''}${can && slowed ? round('slow', 'slow', 'Slow-mo', 'ghost') : ''}${count ? round('rec', 'mic', 'Record my try') : ''}</div>`);
     const cv = $('canvas');
     wave(cv, data);
     const act = await tap();
-    if (act === 'original') return null;
     if (act === 'rec') {
       const r = await capture({ dir: 'back', head, max: Math.max(4, seconds(heard) * 2 + 2) });
       if (r.clip) {
@@ -249,9 +248,9 @@ const quittable = (job) => new Promise((ok, no) => { onQuit = () => no(QUIT); jo
 
 const verdict = (r) =>
   r.forwards ? 'You said it forwards. Sneaky.'
-  : r.total >= 94 ? 'Are you a cassette tape?'
-  : r.total >= 82 ? 'Eerily good.'
-  : r.total >= 65 ? 'Nearly human.'
+  : r.total >= 92 ? 'Are you a cassette tape?'
+  : r.total >= 78 ? 'Eerily good.'
+  : r.total >= 62 ? 'Nearly human.'
   : r.total >= 40 ? 'A ghost with a cold.'
   : r.total >= 20 ? 'Fluent in something. Not this.'
   : 'That was a new language.';
@@ -351,14 +350,10 @@ async function solo() {
 }
 
 // Steps 1 and 2 for one player. Give it an `original` to copy that same clip again.
-// Otherwise the player can go back and redo the original until the try is recorded.
 async function sayAndCopy({ phrase, original } = {}) {
-  for (;;) {
-    const t = original ? { clip: original, phrase } : await sayIt({ phrase });
-    const flipped = await copyIt({ heard: reverse(t.clip), phrase: t.phrase, canRedo: !original });
-    if (flipped) return { original: t.clip, flipped, phrase: t.phrase };
-    phrase = t.phrase;
-  }
+  const t = original ? { clip: original, phrase } : await sayIt({ phrase });
+  const flipped = await copyIt({ heard: reverse(t.clip), phrase: t.phrase });
+  return { original: t.clip, flipped, phrase: t.phrase };
 }
 
 // ---------- Group games ----------

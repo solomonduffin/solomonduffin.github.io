@@ -4,7 +4,7 @@ A voice game. Say a phrase, hear it backwards, copy the backwards sounds, then f
 
 Play solo, or pass one phone around in four group games: Same clip, Own phrase, Guess the phrase and Reverse telephone.
 
-You can listen to and redo the original as often as you like. In solo you can try the same clip again. In group games, choose between one shot and retries.
+You can listen to and redo the original as often as you like before you use it. In solo you can try the same clip again. In group games, choose between one shot and retries.
 
 ## Privacy
 
