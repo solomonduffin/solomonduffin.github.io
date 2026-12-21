@@ -10,7 +10,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- Saved choices (this phone only) ----------
 const saved = (() => { try { return JSON.parse(localStorage.tiyas) ?? {}; } catch { return {}; } })();
-const S = { level: 'easy', listens: 'many', slow: 'off', mode: 'copy', rounds: 1, players: ['Player 1', 'Player 2', 'Player 3'], seen: [], best: {}, ...saved };
+const S = { level: 'easy', listens: 'many', slow: 'off', tries: 'one', mode: 'copy', rounds: 1, players: ['Player 1', 'Player 2', 'Player 3'], seen: [], best: {}, ...saved };
 const save = () => { try { localStorage.tiyas = JSON.stringify(S); } catch {} };
 
 // Tuning mode: open the page with #tune at the end of the address. After each try you say what
@@ -193,6 +193,7 @@ async function checkIt(clip, head) {
 // Step 2: hear it backwards, then copy it. The first try that has a voice in it counts.
 // Gives the try, already flipped to run forwards, or null to go back and redo the original.
 async function copyIt({ heard, phrase, title, canRedo = false }) {
+  const shot = inGroup && S.tries === 'one' ? ' You get one try.' : '';
   const one = S.listens === 'one';
   const slowed = S.slow === 'on' ? slow(heard) : null;
   const data = bars(heard, barCount(heard));
@@ -202,7 +203,7 @@ async function copyIt({ heard, phrase, title, canRedo = false }) {
     const can = !one || !count;
     const line = !count
       ? one ? 'You get one listen. Make it count.' : 'Listen as often as you like, then copy what you hear.'
-      : one ? 'That was your listen. You get one try at copying it.' : 'Copy the sounds, not the word. You get one try.';
+      : one ? `That was your listen. Now copy it.${shot}` : `Copy the sounds, not the word.${shot}`;
     show('back', `${head}<canvas class="wave" aria-hidden="true"></canvas><p class="note">${line}</p>${warnHtml(warn)}`,
       `<div class="rounds">${can ? round('play', 'back', count ? 'Again' : 'Play backwards', count ? 'ghost' : '') : ''}${can && slowed ? round('slow', 'slow', 'Slow-mo', 'ghost') : ''}${count ? round('rec', 'mic', 'Record my try') : ''}</div>${canRedo ? '<button class="link" data-do="original">Redo the original</button>' : ''}`);
     const cv = $('canvas');
@@ -223,6 +224,23 @@ async function copyIt({ heard, phrase, title, canRedo = false }) {
     app.querySelectorAll('[data-do]').forEach((b) => (b.disabled = true));
     await quittable(play(act === 'slow' ? slowed : heard, (p) => wave(cv, data, p || (cv.isConnected ? 0 : 1))));
     count++;
+  }
+}
+
+// A group try where the score comes later. With retries on, the player can hear it and go again.
+// `secret` plays it the way it was spoken, since flipping it would give the phrase away.
+async function handIn({ secret = false, ...o }) {
+  for (;;) {
+    const flipped = await copyIt(o);
+    if (S.tries === 'one') return flipped;
+    const clip = secret ? reverse(flipped) : flipped, data = bars(clip, barCount(clip));
+    show(secret ? 'back' : 'fwd', `<p class="big">${secret ? 'Your try' : 'Your try, flipped'}</p><canvas class="wave tall" aria-hidden="true"></canvas><p class="note">${secret ? 'Played the way you said it, so the phrase stays secret.' : 'Keep it, or have another go.'}</p>`,
+      `<div class="rounds">${round('hear', secret ? 'back' : 'play', 'Listen', 'ghost')}${round('again', 'mic', 'Try again', 'ghost')}</div><button class="btn solid" data-do="keep">Use this one</button>`);
+    const cv = $('canvas');
+    wave(cv, data);
+    let act;
+    while ((act = await tap()) === 'hear') await quittable(play(clip, (p) => wave(cv, data, p || 1)));
+    if (act === 'keep') return flipped;
   }
 }
 
@@ -247,8 +265,8 @@ async function playRow(id, clip, data) {
 }
 
 // Step 3: flip the try, hear it, see the score. Gives the button that was tapped.
-async function reveal({ original, flipped, phrase, buttons, otherVoice }) {
-  const r = score(original, flipped, { otherVoice });
+async function reveal({ original, flipped, phrase, buttons, note = () => '' }) {
+  const r = score(original, flipped);
   const entry = { phrase: phrase ?? '(own phrase)', score: r, rating: null, original: rawOf.get(original), attempt: rawOf.get(flipped) };
   if (S.tune) { rounds.push(entry); if (rounds.length > 12) rounds.shift(); }
   const data = bars(flipped, barCount(flipped)), first = bars(original, barCount(original));
@@ -266,7 +284,7 @@ async function reveal({ original, flipped, phrase, buttons, otherVoice }) {
   show('fwd', `<div><p class="num" aria-label="Score ${r.total} out of 100">0</p></div><p class="big">${verdict(r)}</p>
     <div class="meters"><div class="meter"><p><span>Sound</span><span>${r.sound}</span></p><i style="--w:${r.sound}%"></i></div><div class="meter"><p><span>Timing</span><span>${r.timing}</span></p><i style="--w:${r.timing}%"></i></div></div>
     <ul class="clips">${clipRow('a', phrase ? `Original: ${phrase}` : 'Original')}${clipRow('b', 'Your flip')}</ul>
-    ${inGroup ? '' : `<p class="note">${record ? 'New best on this level.' : `Your best on this level: ${best}`}</p>`}
+    ${inGroup ? `<p class="note">${note(r.total)}</p>` : `<p class="note">${record ? 'New best on this level.' : `Your best on this level: ${best}`}</p>`}
     ${S.tune ? tuneHtml() : ''}`, buttons);
   $('#rate')?.addEventListener('input', (e) => { entry.rating = +e.target.value; $('#rate-out').textContent = e.target.value; });
   wave($('[data-do=a] canvas'), first);
@@ -323,20 +341,21 @@ function countUp(el, to) {
 async function solo() {
   inGroup = false;
   where = { easy: 'Easy', medium: 'Medium', hard: 'Hard', mine: 'Free play' }[S.level];
-  let same; // set when the player wants the same phrase again
+  const buttons = (phrase) => `<button class="btn solid" data-do="next">Next phrase</button>
+    <div class="picks small"><button class="btn line" data-do="again">Try this one again</button><button class="btn line" data-do="same">${phrase ? 'Same phrase, new' : 'Make a new'} recording</button></div>`;
+  let t = await sayAndCopy();
   for (;;) {
-    const t = await sayAndCopy(same);
-    const { act } = await reveal({ ...t,
-      buttons: `<button class="btn solid" data-do="next">Next phrase</button>${t.phrase ? '<button class="btn line" data-do="same">Same phrase, new recording</button>' : ''}` });
-    same = act === 'same' ? t.phrase : undefined;
+    const { act } = await reveal({ ...t, buttons: buttons(t.phrase) });
+    t = await sayAndCopy(act === 'again' ? t : act === 'same' ? { phrase: t.phrase } : {});
   }
 }
 
-// Steps 1 and 2 for one player, who can go back and redo the original until the try is recorded.
-async function sayAndCopy(phrase) {
+// Steps 1 and 2 for one player. Give it an `original` to copy that same clip again.
+// Otherwise the player can go back and redo the original until the try is recorded.
+async function sayAndCopy({ phrase, original } = {}) {
   for (;;) {
-    const t = await sayIt({ phrase });
-    const flipped = await copyIt({ heard: reverse(t.clip), phrase: t.phrase, canRedo: true });
+    const t = original ? { clip: original, phrase } : await sayIt({ phrase });
+    const flipped = await copyIt({ heard: reverse(t.clip), phrase: t.phrase, canRedo: !original });
     if (flipped) return { original: t.clip, flipped, phrase: t.phrase };
     phrase = t.phrase;
   }
@@ -360,10 +379,12 @@ async function setup() {
       <fieldset><legend>Players</legend><div class="names">${S.players.map((p, i) => `<div><input data-i="${i}" value="${esc(p)}" maxlength="14" aria-label="Name of player ${i + 1}" autocomplete="off" enterkeyhint="done">${n > 2 ? `<button data-do="del${i}" aria-label="Remove ${esc(p)}">${ICON.x}</button>` : ''}</div>`).join('')}</div>
         ${n < 8 ? '<button class="link" data-do="add">Add player</button>' : ''}</fieldset>
       <fieldset><legend>Game</legend><div class="modes">${Object.entries(MODES).map(([k, v]) => `<label><input type="radio" name="mode" value="${k}" ${k === S.mode ? 'checked' : ''}><div><b>${v.name}</b>${v.about}</div></label>`).join('')}</div></fieldset>
+      ${S.mode === 'guess' ? '' : `<fieldset><legend>Backwards tries</legend>${seg('tries', [['one', 'One shot'], ['many', 'Retries allowed']])}</fieldset>`}
       <div class="step"><span><b>Rounds</b><br>${m.unit}</span><div><button data-do="less" aria-label="Fewer rounds" ${S.rounds < 2 ? 'disabled' : ''}>${ICON.minus}</button><output>${S.rounds}</output><button data-do="more" aria-label="More rounds" ${S.rounds > 4 ? 'disabled' : ''}>${ICON.plus}</button></div></div>`,
       `<button class="btn solid" data-do="start">Start, ${m.turns(n, S.rounds)} turns</button>`, 'setup');
     scrollTo(0, y);
     $('.names').addEventListener('input', (e) => { S.players[e.target.dataset.i] = e.target.value; save(); });
+    $('.stage').addEventListener('change', (e) => { if (e.target.name === 'tries') { S.tries = e.target.value; save(); } });
     $('.modes').addEventListener('change', (e) => { S.mode = e.target.value; const f = onTap; onTap = null; f?.('redraw'); });
     const act = await tap();
     if (act === 'add') { let k = n + 1; while (S.players.includes(`Player ${k}`)) k++; S.players.push(`Player ${k}`); }
@@ -424,7 +445,7 @@ async function group() {
         for (const p of P) {
           if (p === lead) continue;
           await pass(p.name, `Copy ${esc(lead.name)}’s clip backwards.`);
-          const flipped = await copyIt({ heard, phrase });
+          const flipped = await handIn({ heard, phrase });
           const s = score(clip, flipped, { otherVoice: true }).total;
           p.pts += s;
           rows.push({ name: p.name, clip: flipped, score: s });
@@ -436,8 +457,16 @@ async function group() {
     if (S.mode === 'own') {
       for (const p of P) {
         await pass(p.name, S.level === 'mine' ? 'Make up your own phrase.' : 'A phrase is waiting for you.');
-        const { r: s } = await reveal({ ...(await sayAndCopy()), buttons: '<button class="btn solid" data-do="next">Next</button>' });
-        p.pts += s.total;
+        let t = await sayAndCopy(), best = 0;
+        for (;;) {
+          const { act, r: s } = await reveal({ ...t,
+            note: (now) => (S.tries === 'many' ? `Your best try counts: ${Math.max(best, now)}` : ''),
+            buttons: `<button class="btn solid" data-do="next">Next</button>${S.tries === 'many' ? '<button class="btn line" data-do="again">Try this one again</button>' : ''}` });
+          best = Math.max(best, s.total);
+          if (act === 'next') break;
+          t = await sayAndCopy(t);
+        }
+        p.pts += best;
       }
     }
 
@@ -457,7 +486,7 @@ async function group() {
       const rows = [];
       for (const p of line.slice(1)) {
         await pass(p.name, 'Listen somewhere quiet, on your own. Then copy what you hear.');
-        last = await copyIt({ heard: reverse(last), title: 'Copy the backwards sounds' });
+        last = await handIn({ heard: reverse(last), title: 'Copy the backwards sounds', secret: true });
         rows.push({ name: p.name, clip: last, score: score(clip, last, { otherVoice: true }).total });
       }
       team.push(rows.at(-1).score);

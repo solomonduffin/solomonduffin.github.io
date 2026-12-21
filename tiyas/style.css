@@ -115,6 +115,7 @@ legend { padding: 0 0 6px; font-weight: 650; }
 .table i { display: block; height: 16px; border-radius: 8px; background: var(--soft); margin-top: 4px; overflow: hidden; }
 .table i::before { content: ''; display: block; height: 100%; width: var(--w); background: var(--ink); }
 .picks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+.picks.small .btn { font-size: 16px; line-height: 1.15; padding: 10px; }
 .picks .wide { grid-column: 1 / -1; }
 
 .tune { display: grid; gap: 10px; padding-top: 16px; border-top: 2px solid var(--edge); }
