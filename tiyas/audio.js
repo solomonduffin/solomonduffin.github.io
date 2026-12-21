@@ -81,12 +81,18 @@ export async function record(onLevel) {
   const an = meter.createAnalyser();
   an.fftSize = 1024;
   meter.createMediaStreamSource(stream).connect(an);
-  const data = new Uint8Array(an.fftSize);
+  const data = new Float32Array(an.fftSize);
+  // Phones differ a lot in how loud their signal is, so the wave is scaled to the
+  // loudest moment so far, over a 26 dB range.
+  let top = -34;
   const timer = setInterval(() => {
-    an.getByteTimeDomainData(data);
-    let s = 0;
-    for (const v of data) s += ((v - 128) / 128) ** 2;
-    onLevel(Math.min(1, Math.sqrt(s / data.length) * 5));
+    an.getFloatTimeDomainData(data);
+    let mean = 0, s = 0;
+    for (const v of data) mean += v / data.length;
+    for (const v of data) s += (v - mean) ** 2;
+    const db = 10 * Math.log10(s / data.length + 1e-10);
+    top = Math.max(top, db);
+    onLevel(Math.min(1, Math.max(0, (db - top + 26) / 26)));
   }, 33);
 
   await new Promise((ok, no) => { rec.onstart = ok; rec.onerror = no; rec.start(); setTimeout(ok, 1200); });

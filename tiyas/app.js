@@ -210,9 +210,9 @@ const quittable = (job) => new Promise((ok, no) => { onQuit = () => no(QUIT); jo
 
 const verdict = (r) =>
   r.forwards ? 'You said it forwards. Sneaky.'
-  : r.total >= 90 ? 'Are you a cassette tape?'
-  : r.total >= 75 ? 'Eerily good.'
-  : r.total >= 60 ? 'Nearly human.'
+  : r.total >= 94 ? 'Are you a cassette tape?'
+  : r.total >= 82 ? 'Eerily good.'
+  : r.total >= 65 ? 'Nearly human.'
   : r.total >= 40 ? 'A ghost with a cold.'
   : r.total >= 20 ? 'Fluent in something. Not this.'
   : 'That was a new language.';

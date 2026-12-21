@@ -356,9 +356,10 @@ export function measure(original, attempt, rate = RATE) {
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 
-// Cost to points. Set on real recordings of 76 people with uneven loudness and room
-// noise added: a different person saying the same word gets about 70, a wrong word about 15.
-const CURVE = [[0.2, 100], [0.34, 94], [0.42, 86], [0.5, 78], [0.58, 68], [0.66, 53], [0.72, 34], [0.78, 18], [0.86, 5], [0.95, 0]];
+// Cost to points. Generous on purpose: nobody copies backwards speech exactly, so a
+// recognisable try should land around 80. Checked on real recordings of 76 people with
+// uneven loudness and room noise added. To make the game harder, lower the middle numbers.
+const CURVE = [[0.15, 100], [0.24, 97], [0.34, 94], [0.42, 91], [0.5, 88], [0.58, 84], [0.67, 78], [0.72, 57], [0.77, 28], [0.82, 13], [0.88, 4], [0.95, 0]];
 function points(cost) {
   if (cost <= CURVE[0][0]) return 100;
   for (let i = 1; i < CURVE.length; i++) {
@@ -373,7 +374,7 @@ function points(cost) {
 // original: two voices never match as closely as one voice matches itself.
 export function score(original, attempt, { rate = RATE, otherVoice = false } = {}) {
   const m = measure(original, attempt, rate);
-  const sound = points(m.cost - (otherVoice ? 0.04 : 0));
+  const sound = points(m.cost - (otherVoice ? 0.02 : 0));
   const timing = 100 * clamp(1.12 - Math.abs(Math.log(m.ratio)) / Math.log(2.4)) * clamp(1.4 - m.warp);
   const forwards = m.forwards < 0.6 && m.forwards < m.cost * 0.8;
   const total = Math.round(sound * (0.85 + 0.0015 * timing));
