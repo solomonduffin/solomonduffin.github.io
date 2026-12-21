@@ -27,43 +27,80 @@ function levels(x, rate = RATE) {
 
 const percentile = (a, p) => Float32Array.from(a).sort()[Math.floor((a.length - 1) * p)] ?? 0;
 
-// Cuts silence and button clicks from both ends, then evens out the volume.
-// Returns null when there is no speech in the clip.
-export function clean(raw, rate = RATE) {
-  const x = Float32Array.from(raw);
-  // Remove rumble below about 70 Hz and any constant offset.
-  const k = Math.exp((-2 * Math.PI * 70) / rate);
-  let px = 0, py = 0;
-  for (let i = 0; i < x.length; i++) {
-    const v = x[i];
-    py = k * (py + v - px);
-    px = v;
-    x[i] = py;
-  }
-  const lev = levels(x, rate);
-  if (lev.length < 15) return null;
-  const loud = percentile(lev, 0.95);
-  const floor = percentile(lev, 0.1);
-  if (loud < 0.0025) return null;
-  const gate = Math.max(loud * 0.07, Math.min(floor * 2.5, loud * 0.3));
-  // Runs of sound. A run under 50 ms is a click. A quiet gap of 60 ms doesn't end a run.
+const dB = (v) => 20 * Math.log10(v + 1e-7);
+
+// Finds the speech in a take: [start, end) in 10 ms slices, or null.
+// A phone take also holds the mic waking up (pure zeros), room noise, a breath,
+// and the taps on the record button, and none of those are the phrase.
+function findSpeech(x, rate) {
+  const lev = Array.from(levels(x, rate), dB);
+  const real = lev.filter((v) => v > -100); // leaves out the zeros while the mic wakes up
+  if (real.length < 15) return null;
+  const loud = percentile(real, 0.95);
+  if (loud < -52) return null;
+
+  // The room: everything well below the voice. How loud is it, and how much does it wander?
+  const lowest = percentile(real, 0.03);
+  const under = real.filter((v) => v < (lowest + loud) / 2);
+  const room = percentile(under, 0.5);
+  const wander = Math.max(2, percentile(under, 0.9) - room);
+  const high = Math.min(loud - 8, Math.max(loud - 27, room + wander + 3));
+  const low = Math.min(high - 2, Math.max(loud - 33, room + wander));
+
+  // Stretches of sound. A gap under 60 ms doesn't end one.
   const runs = [];
-  let start = -1, last = -1;
+  let from = -1, last = -1;
   for (let i = 0; i <= lev.length; i++) {
-    if (i < lev.length && lev[i] > gate) {
-      if (start < 0) start = i;
+    if (i < lev.length && lev[i] > high) {
+      if (from < 0) from = i;
       last = i;
-    } else if (start >= 0 && (i === lev.length || i - last > 6)) {
-      if (last - start >= 4) runs.push([start, last]);
-      start = -1;
+    } else if (from >= 0 && (i === lev.length || i - last > 6)) {
+      const part = lev.slice(from, last + 1);
+      runs.push({ a: from, b: last + 1, len: part.length, top: Math.max(...part), sum: part.reduce((t, v) => t + 10 ** (v / 10), 0) });
+      from = -1;
     }
   }
   if (!runs.length) return null;
+
+  // Start at the strongest stretch and work outwards. The further away a stretch is,
+  // the more it has to look like speech (long and loud) and not like a tap or a breath.
+  const main = runs.reduce((m, r, i) => (r.sum > runs[m].sum ? i : m), 0);
+  if (runs[main].len < 6) return null;
+  const belongs = (r, gap) =>
+    gap <= 12 ? r.len >= 2
+    : gap <= 30 ? r.len >= 6 && r.top > loud - 18
+    : gap <= 150 && r.len >= 12 && r.top > loud - 10;
+  let i = main, j = main;
+  while (i > 0 && belongs(runs[i - 1], runs[i].a - runs[i - 1].b)) i--;
+  while (j < runs.length - 1 && belongs(runs[j + 1], runs[j + 1].a - runs[j].b)) j++;
+
+  // Take in soft edges, such as the start of "sh" or a fading vowel.
+  let a = runs[i].a, b = runs[j].b;
+  for (let k = 0; k < 15 && a > 0 && lev[a - 1] > low; k++) a--;
+  for (let k = 0; k < 15 && b < lev.length && lev[b] > low; k++) b++;
+  return [Math.max(0, a - 2), Math.min(lev.length, b + 3)];
+}
+
+// Cuts everything around the speech, then evens out the volume.
+// Returns null when there is no speech in the take.
+export function clean(raw, rate = RATE) {
+  const x = Float32Array.from(raw);
+  // Remove rumble below about 90 Hz and any constant offset.
+  const k = Math.exp((-2 * Math.PI * 90) / rate);
+  for (let pass = 0; pass < 2; pass++) {
+    let px = 0, py = 0;
+    for (let i = 0; i < x.length; i++) {
+      const v = x[i];
+      py = k * (py + v - px);
+      px = v;
+      x[i] = py;
+    }
+  }
+  const found = findSpeech(x, rate);
+  if (!found) return null;
   const n = Math.round(rate / 100);
-  const a = Math.max(0, runs[0][0] - 4) * n;
-  const b = Math.min(lev.length, runs.at(-1)[1] + 7) * n;
-  if (b - a < rate * 0.15) return null;
-  const y = x.slice(a, b);
+  const y = x.slice(found[0] * n, found[1] * n);
+  if (y.length < rate * 0.12) return null;
   let peak = 0, sum = 0;
   for (const v of y) { peak = Math.max(peak, Math.abs(v)); sum += v * v; }
   const gain = Math.min(0.95 / peak, 0.16 / Math.sqrt(sum / y.length), 40);
@@ -193,6 +230,17 @@ function spectra(clip, rate) {
   return rows;
 }
 
+// Leaves out pauses, keeping 30 ms of each so that stops such as "p" still count.
+// A longer or shorter breath between words then costs nothing on the sound score.
+function skipPauses(spec) {
+  const lev = spec.map((p) => { let s = 0; for (let k = 4; k < 220; k++) s += p[k]; return 10 * Math.log10(s + 1e-12); });
+  const loud = percentile(lev, 0.95), lowest = percentile(lev, 0.03);
+  const gate = Math.max(loud - 30, Math.min(lowest + 5, loud - 16));
+  let quiet = 0;
+  const kept = spec.filter((_, i) => (quiet = lev[i] < gate ? quiet + 1 : 0) <= 3);
+  return kept.length >= 8 ? kept : spec;
+}
+
 function features(spec, warp = 0) {
   const n = spec.length;
   const rows = spec.map((p) => WARPS[warp].map((w) => w.reduce((s, [k, v]) => s + v * p[k], 0)));
@@ -227,8 +275,10 @@ function features(spec, warp = 0) {
 }
 
 // Lines the two clips up, letting either one run ahead a little, and returns
-// the average difference and how much stretching it took.
-function align(A, B) {
+// the average difference and how much stretching it took. Up to a quarter of
+// either clip can be skipped at each end, at `skip` per slice, so a leftover
+// noise at the edge doesn't get matched against the word.
+function align(A, B, skip) {
   const n = A.length, m = B.length;
   const band = Math.max(12, 0.22 * Math.max(n, m));
   const D = new Float64Array(n * m).fill(Infinity), L = new Float64Array(n * m), W = new Float64Array(n * m);
@@ -239,18 +289,27 @@ function align(A, B) {
       let d = 0;
       for (let c = 0; c < a.length; c++) d += (a[c] - b[c]) ** 2;
       d = Math.sqrt(d);
-      if (!i && !j) { D[0] = d; L[0] = 1; continue; }
       let best = Infinity, k = -1, off = 0;
       const t = i * m + j;
       if (i && j && D[t - m - 1] < best) { best = D[t - m - 1]; k = t - m - 1; }
       if (i && D[t - m] + 0.35 < best) { best = D[t - m] + 0.35; k = t - m; off = 1; }
       if (j && D[t - 1] + 0.35 < best) { best = D[t - 1] + 0.35; k = t - 1; off = 1; }
+      if ((!i && j <= m / 4) || (!j && i <= n / 4)) {
+        const cut = (i + j) * skip;
+        if (cut <= best) { D[t] = cut + d; L[t] = i + j + 1; W[t] = 0; continue; }
+      }
       if (k < 0) continue;
       D[t] = best + d; L[t] = L[k] + 1; W[t] = W[k] + off;
     }
   }
-  const e = n * m - 1;
-  return { cost: D[e] / L[e], warp: W[e] / L[e] };
+  let cost = Infinity, warp = 0;
+  const finish = (t, left) => {
+    const c = (D[t] + left * skip) / (L[t] + left);
+    if (c < cost) { cost = c; warp = W[t] / L[t]; }
+  };
+  for (let i = Math.ceil(n * 0.75) - 1; i < n; i++) finish(i * m + m - 1, n - 1 - i);
+  for (let j = Math.ceil(m * 0.75) - 1; j < m; j++) finish((n - 1) * m + j, m - 1 - j);
+  return { cost, warp };
 }
 
 // The average difference between any moment of A and any moment of B: what a
@@ -268,22 +327,22 @@ function chance(A, B) {
   return s / k;
 }
 
+const SKIP = 0.75;
 const flip = (F) => F.slice().reverse().map((r) => r.map((v, i) => (i < CEPS ? v : -v)));
 
 export function measure(original, attempt, rate = RATE) {
-  const A = features(spectra(original, rate)), spec = spectra(attempt, rate);
+  const A = features(skipPauses(spectra(original, rate))), spec = skipPauses(spectra(attempt, rate));
   let best = null, B = null;
   WARPS.forEach((_, w) => {
-    const F = features(spec, w), m = align(A, F);
-    m.cost /= chance(A, F);
+    const F = features(spec, w), c = chance(A, F), m = align(A, F, c * SKIP);
+    m.cost /= c;
     if (w) m.cost += 0.012; // only shift when it clearly helps
     if (!best || m.cost < best.cost) { best = m; B = F; }
   });
   return {
     cost: best.cost,
     warp: best.warp,
-    self: align(A, flip(A)).cost / chance(A, A),
-    forwards: align(A, flip(B)).cost / chance(A, B),
+    forwards: align(A, flip(B), chance(A, B) * SKIP).cost / chance(A, B),
     ratio: attempt.length / original.length,
   };
 }
@@ -293,7 +352,7 @@ const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 // Cost to points. Tuned on 720 pairs of real recordings (the same word said
 // twice, by one person and by two, against wrong words) and on synthetic
 // phrases from perfect to garbled.
-const CURVE = [[0.13, 100], [0.24, 94], [0.4, 82], [0.55, 68], [0.68, 44], [0.76, 21], [0.85, 6], [0.95, 0]];
+const CURVE = [[0.13, 100], [0.24, 96], [0.4, 87], [0.55, 76], [0.68, 55], [0.75, 32], [0.84, 10], [0.95, 0]];
 function points(cost) {
   if (cost <= CURVE[0][0]) return 100;
   for (let i = 1; i < CURVE.length; i++) {
@@ -310,11 +369,13 @@ export function score(original, attempt, { rate = RATE, otherVoice = false } = {
   const m = measure(original, attempt, rate);
   const sound = points(m.cost - (otherVoice ? 0.1 : 0));
   const timing = 100 * clamp(1.12 - Math.abs(Math.log(m.ratio)) / Math.log(2.4)) * clamp(1.4 - m.warp);
+  const forwards = m.forwards < 0.6 && m.forwards < m.cost * 0.8;
+  const total = Math.round(sound * (0.85 + 0.0015 * timing));
   return {
-    total: Math.round(sound * (0.85 + 0.0015 * timing)),
+    total: forwards ? Math.min(20, total) : total,
     sound: Math.round(sound),
     timing: Math.round(timing),
-    forwards: m.forwards < 0.6 && m.forwards < m.cost * 0.8,
+    forwards,
     raw: m,
   };
 }

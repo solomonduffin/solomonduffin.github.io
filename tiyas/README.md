@@ -23,6 +23,6 @@ Plain files, no build step. Microphones only work on `https://` or `localhost`:
 
 ## Scoring
 
-Your flipped try is compared with your original recording, not with a dictionary version of the phrase, so any phrase, accent or language works. Both clips become a list of sound shapes (MFCCs) every 10 ms. Dynamic time warping lines them up, and the leftover difference becomes the score. To make scoring easier or harder, change `CURVE` in `dsp.js`.
+Your flipped try is compared with your original recording, not with a dictionary version of the phrase, so any phrase, accent or language works. Both clips become a list of sound shapes (MFCCs) every 10 ms. Silence, room noise and button taps are cut from both ends first, and pauses are skipped. Dynamic time warping lines them up, and the leftover difference becomes the score. To make scoring easier or harder, change `CURVE` in `dsp.js`.
 
 Fonts: Anybody and Hanken Grotesk, under the SIL Open Font License (see `fonts/`).
