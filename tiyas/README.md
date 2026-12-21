@@ -4,6 +4,8 @@ A voice game. Say a phrase, hear it backwards, copy the backwards sounds, then f
 
 Play solo, or pass one phone around in four group games: Same clip, Own phrase, Guess the phrase and Reverse telephone.
 
+You can listen to and redo the original as often as you like. The backwards try is one shot: the first take with a voice in it counts.
+
 ## Privacy
 
 Recordings stay in the browser's memory. They are never uploaded, and they are gone when the page closes. The one exception is tuning mode (below), where you can save them to a file yourself. The only thing kept on the phone is your settings, player names and best scores.
