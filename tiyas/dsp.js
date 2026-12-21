@@ -1,6 +1,8 @@
 // Pure audio maths: no browser APIs, so it also runs in Node for testing.
 // Every clip is a mono Float32Array at RATE samples per second.
 
+import { EAR } from './ear.js';
+
 export const RATE = 44100;
 const LOW = 16000; // the scorer listens at 16 kHz
 const HOP = 160; // 10 ms
@@ -37,10 +39,10 @@ function findSpeech(x, rate) {
   const real = lev.filter((v) => v > -100); // leaves out the zeros while the mic wakes up
   if (real.length < 15) return null;
   const loud = percentile(real, 0.95);
-  if (loud < -52) return null;
 
   // The room: everything well below the voice. How loud is it, and how much does it wander?
   const lowest = percentile(real, 0.03);
+  if (loud < -66 || loud - lowest < 10) return null; // silence, or steady noise with no voice in it
   const under = real.filter((v) => v < (lowest + loud) / 2);
   const room = percentile(under, 0.5);
   const wander = Math.max(2, percentile(under, 0.9) - room);
@@ -263,14 +265,17 @@ function features(spec, warp = 0) {
     m /= n;
     for (const r of cep) r[c] -= m;
   }
+  // Two views of each moment, side by side: what the trained filter hears, and a
+  // little of the plain sound and how it is changing.
   const g = (i) => cep[Math.max(0, Math.min(n - 1, i))];
-  return cep.map((r, i) => {
-    const out = new Float32Array(CEPS * 2);
+  return cep.map((_, i) => {
+    const near = [...g(i - 3), ...g(i), ...g(i + 3)];
+    const out = EAR.map((row) => row.reduce((s, w, q) => s + w * near[q], 0));
     for (let c = 0; c < CEPS; c++) {
-      out[c] = r[c];
-      out[CEPS + c] = 1.6 * ((g(i + 1)[c] - g(i - 1)[c]) + 2 * (g(i + 2)[c] - g(i - 2)[c])) / 5;
+      out.push(0.6 * g(i)[c]);
+      out.push(0.19 * (g(i + 1)[c] - g(i - 1)[c] + 2 * (g(i + 2)[c] - g(i - 2)[c])));
     }
-    return out;
+    return Float32Array.from(out);
   });
 }
 
@@ -328,31 +333,32 @@ function chance(A, B) {
 }
 
 const SKIP = 0.75;
-const flip = (F) => F.slice().reverse().map((r) => r.map((v, i) => (i < CEPS ? v : -v)));
 
 export function measure(original, attempt, rate = RATE) {
   const A = features(skipPauses(spectra(original, rate))), spec = skipPauses(spectra(attempt, rate));
-  let best = null, B = null;
+  const against = (F) => {
+    const c = chance(A, F), m = align(A, F, c * SKIP);
+    return { ...m, cost: m.cost / c };
+  };
+  let best = null;
   WARPS.forEach((_, w) => {
-    const F = features(spec, w), c = chance(A, F), m = align(A, F, c * SKIP);
-    m.cost /= c;
+    const m = against(features(spec, w));
     if (w) m.cost += 0.012; // only shift when it clearly helps
-    if (!best || m.cost < best.cost) { best = m; B = F; }
+    if (!best || m.cost < best.cost) best = m;
   });
   return {
     cost: best.cost,
     warp: best.warp,
-    forwards: align(A, flip(B), chance(A, B) * SKIP).cost / chance(A, B),
+    forwards: against(features(spec.slice().reverse())).cost,
     ratio: attempt.length / original.length,
   };
 }
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 
-// Cost to points. Tuned on 720 pairs of real recordings (the same word said
-// twice, by one person and by two, against wrong words) and on synthetic
-// phrases from perfect to garbled.
-const CURVE = [[0.13, 100], [0.24, 96], [0.4, 87], [0.55, 76], [0.68, 55], [0.75, 32], [0.84, 10], [0.95, 0]];
+// Cost to points. Set on real recordings of 76 people with uneven loudness and room
+// noise added: a different person saying the same word gets about 70, a wrong word about 15.
+const CURVE = [[0.2, 100], [0.34, 94], [0.42, 86], [0.5, 78], [0.58, 68], [0.66, 53], [0.72, 34], [0.78, 18], [0.86, 5], [0.95, 0]];
 function points(cost) {
   if (cost <= CURVE[0][0]) return 100;
   for (let i = 1; i < CURVE.length; i++) {
@@ -367,7 +373,7 @@ function points(cost) {
 // original: two voices never match as closely as one voice matches itself.
 export function score(original, attempt, { rate = RATE, otherVoice = false } = {}) {
   const m = measure(original, attempt, rate);
-  const sound = points(m.cost - (otherVoice ? 0.1 : 0));
+  const sound = points(m.cost - (otherVoice ? 0.04 : 0));
   const timing = 100 * clamp(1.12 - Math.abs(Math.log(m.ratio)) / Math.log(2.4)) * clamp(1.4 - m.warp);
   const forwards = m.forwards < 0.6 && m.forwards < m.cost * 0.8;
   const total = Math.round(sound * (0.85 + 0.0015 * timing));

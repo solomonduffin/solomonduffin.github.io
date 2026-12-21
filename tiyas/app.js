@@ -1,5 +1,6 @@
 import { RATE, reverse, slow, bars, score } from './dsp.js';
-import { play, stop, record, micSupported } from './audio.js';
+import { play, stop, record, micSupported, rawOf } from './audio.js';
+import { wav, zip } from './zip.js';
 import { PHRASES } from './phrases.js';
 
 const app = document.getElementById('app');
@@ -11,6 +12,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const saved = (() => { try { return JSON.parse(localStorage.tiyas) ?? {}; } catch { return {}; } })();
 const S = { level: 'easy', listens: 'many', slow: 'off', mode: 'copy', rounds: 1, players: ['Player 1', 'Player 2', 'Player 3'], seen: [], best: {}, ...saved };
 const save = () => { try { localStorage.tiyas = JSON.stringify(S); } catch {} };
+
+// Tuning mode: open the page with #tune at the end of the address. After each try you say what
+// it should have scored, and can save the recordings to improve the scoring.
+if (location.hash === '#tune') { S.tune = true; save(); }
+const rounds = []; // the latest tries, in memory only
 
 // A phrase that hasn't come up lately.
 function nextPhrase() {
@@ -184,7 +190,11 @@ async function copyIt({ heard, phrase, title }) {
     const act = await tap();
     if (act === 'rec') {
       const r = await capture({ dir: 'back', head, max: Math.max(4, seconds(heard) * 2 + 2) });
-      if (r.clip) return reverse(r.clip);
+      if (r.clip) {
+        const flipped = reverse(r.clip);
+        rawOf.set(flipped, rawOf.get(r.clip));
+        return flipped;
+      }
       warn = r.warn;
       continue;
     }
@@ -218,6 +228,8 @@ async function playRow(id, clip, data) {
 // Step 3: flip the try, hear it, see the score. Gives the button that was tapped.
 async function reveal({ original, flipped, phrase, buttons, otherVoice }) {
   const r = score(original, flipped, { otherVoice });
+  const entry = { phrase: phrase ?? '(own phrase)', score: r, rating: null, original: rawOf.get(original), attempt: rawOf.get(flipped) };
+  if (S.tune) { rounds.push(entry); if (rounds.length > 12) rounds.shift(); }
   const data = bars(flipped, barCount(flipped)), first = bars(original, barCount(original));
   show('back', '<p class="big">Now flip it</p><canvas class="wave tall" aria-hidden="true"></canvas><p class="note">Your try, played backwards. It should sound like the real thing.</p>',
     `<div class="rounds">${round('flip', 'play', 'Flip and play')}</div>`);
@@ -233,7 +245,9 @@ async function reveal({ original, flipped, phrase, buttons, otherVoice }) {
   show('fwd', `<div><p class="num" aria-label="Score ${r.total} out of 100">0</p></div><p class="big">${verdict(r)}</p>
     <div class="meters"><div class="meter"><p><span>Sound</span><span>${r.sound}</span></p><i style="--w:${r.sound}%"></i></div><div class="meter"><p><span>Timing</span><span>${r.timing}</span></p><i style="--w:${r.timing}%"></i></div></div>
     <ul class="clips">${clipRow('a', phrase ? `Original: ${phrase}` : 'Original')}${clipRow('b', 'Your flip')}</ul>
-    ${inGroup ? '' : `<p class="note">${record ? 'New best on this level.' : `Your best on this level: ${best}`}</p>`}`, buttons);
+    ${inGroup ? '' : `<p class="note">${record ? 'New best on this level.' : `Your best on this level: ${best}`}</p>`}
+    ${S.tune ? tuneHtml() : ''}`, buttons);
+  $('#rate')?.addEventListener('input', (e) => { entry.rating = +e.target.value; $('#rate-out').textContent = e.target.value; });
   wave($('[data-do=a] canvas'), first);
   wave($('[data-do=b] canvas'), data);
   countUp($('.num'), r.total);
@@ -241,7 +255,35 @@ async function reveal({ original, flipped, phrase, buttons, otherVoice }) {
     const act = await tap();
     if (act === 'a') await playRow('a', original, first);
     else if (act === 'b') await playRow('b', flipped, data);
+    else if (act === 'save') await saveRounds();
     else return { act, r };
+  }
+}
+
+const tuneHtml = () => `<div class="tune"><label for="rate">What would you give it?<output id="rate-out">?</output></label><input id="rate" type="range" min="0" max="100" step="5" value="50">
+  <button class="btn line" data-do="save">Save ${rounds.length === 1 ? 'this try' : `last ${rounds.length} tries`}</button><p class="note" id="save-note" role="status">Makes one file with your voice recordings, scores and ratings.</p></div>`;
+
+async function saveRounds() {
+  const files = [], info = [];
+  rounds.forEach((t, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    if (t.original) files.push([`${n}-original.wav`, wav(t.original, RATE)]);
+    if (t.attempt) files.push([`${n}-try.wav`, wav(t.attempt, RATE)]);
+    info.push({ n, phrase: t.phrase, rating: t.rating, score: t.score });
+  });
+  files.push(['info.json', JSON.stringify({ browser: navigator.userAgent, rounds: info }, null, 1)]);
+  const file = new File([zip(files)], 'tiyas-clips.zip', { type: 'application/zip' });
+  const note = $('#save-note');
+  try {
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
+    else {
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    note.textContent = 'Done. Each save holds your latest 12 tries.';
+  } catch (e) {
+    note.textContent = e.name === 'AbortError' ? 'Not saved.' : 'Saving didn’t work. Try once more.';
   }
 }
 
@@ -459,7 +501,7 @@ async function home() {
       <p class="tag">Say it, hear it backwards, copy that, then flip it back.</p>
       <fieldset><legend>Phrases</legend>${seg('level', [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard'], ['mine', 'My own']])}</fieldset>
       <div class="pair"><fieldset><legend>Listens</legend>${seg('listens', [['one', 'One'], ['many', 'No limit']])}</fieldset><fieldset><legend>Slow-mo</legend>${seg('slow', [['off', 'Off'], ['on', 'On']])}</fieldset></div>
-      <button class="btn go" data-do="solo">Play solo</button><button class="btn line" data-do="group">Play with friends</button></section>`;
+      <button class="btn go" data-do="solo">Play solo</button><button class="btn line" data-do="group">Play with friends</button>${S.tune ? '<button class="link" data-do="untune">Tuning mode is on. Turn it off</button>' : ''}</section>`;
   scrollTo(0, 0);
   $('.b').addEventListener('change', (e) => { S[e.target.name] = e.target.value; save(); });
   const shape = Array.from({ length: 40 }, (_, i) => Math.abs(Math.sin(i * 0.55) * Math.sin(i * 0.21 + 0.6)) * 0.85 + 0.12);
@@ -467,6 +509,7 @@ async function home() {
   draw();
   addEventListener('resize', draw);
   const act = await tap().finally(() => removeEventListener('resize', draw));
+  if (act === 'untune') { S.tune = false; save(); history.replaceState(null, '', location.pathname); return; }
   return act === 'solo' ? solo() : setup();
 }
 
@@ -486,6 +529,7 @@ function half(cv, data, up, color) {
   });
 }
 
+addEventListener('hashchange', () => location.hash === '#tune' && location.reload());
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 for (;;) {
   try { await home(); } catch (e) { if (e !== QUIT) { console.error(e); await sleep(300); } }

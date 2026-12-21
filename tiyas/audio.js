@@ -1,6 +1,9 @@
 // Microphone and speaker. Clips are mono Float32Arrays at RATE.
 import { RATE, clean } from './dsp.js';
 
+// The untouched recording behind each cleaned clip. Only tuning mode reads it.
+export const rawOf = new WeakMap();
+
 let ctx = null; // for playing. Rebuilt after each recording, because iOS changes the audio route.
 let playing = null;
 
@@ -106,7 +109,9 @@ export async function record(onLevel) {
       const buf = await new Offline(1, 1, RATE).decodeAudioData(bytes);
       const mono = Float32Array.from(buf.getChannelData(0));
       for (let c = 1; c < buf.numberOfChannels; c++) buf.getChannelData(c).forEach((v, i) => (mono[i] += v));
-      return clean(mono);
+      const clip = clean(mono);
+      if (clip) rawOf.set(clip, mono);
+      return clip;
     })()),
   };
 }

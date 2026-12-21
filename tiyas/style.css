@@ -117,6 +117,10 @@ legend { padding: 0 0 6px; font-weight: 650; }
 .picks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
 .picks .wide { grid-column: 1 / -1; }
 
+.tune { display: grid; gap: 10px; padding-top: 16px; border-top: 2px solid var(--edge); }
+.tune label { display: flex; justify-content: space-between; font-weight: 700; }
+.tune input { width: 100%; height: 44px; margin: 0; accent-color: var(--ink); }
+
 dialog { margin: auto; border: 0; border-radius: 20px; padding: 24px; width: min(340px, calc(100vw - 40px)); background: var(--dark); color: #fff; }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog p { margin: 10px 0 20px; }
